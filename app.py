@@ -8,7 +8,7 @@ from google.genai.errors import APIError
 # PAGE CONFIGURATION (Must be the first Streamlit command)
 # ============================================
 st.set_page_config(
-    page_title="eCornell AI Chatbot",
+    page_title="My Personalized AI Chatbot",
     page_icon="🤖",
     layout="centered",
 )
@@ -42,15 +42,15 @@ PERSONAS = {
         "avatar": "👨‍🍳",
         "placeholder": "Ask Chef Laurent for a recipe (if you dare)...",
     },
-    "Helpful eCornell TA 🎓": {
+    "Helpful Study Tutor 🎓": {
         "system": (
-            "You are an encouraging, knowledgeable eCornell teaching assistant. "
+            "You are an encouraging, knowledgeable teaching assistant and study tutor. "
             "Explain concepts clearly, break down complex topics into digestible steps, "
             "and check for understanding."
         ),
-        "greeting": "Hello! I'm your eCornell AI Teaching Assistant. What topic are we exploring today?",
+        "greeting": "Hello! I'm your AI Study Tutor. What topic are we exploring today?",
         "avatar": "🎓",
-        "placeholder": "Ask a question about your coursework...",
+        "placeholder": "Ask a question about any topic...",
     },
 }
 
@@ -72,7 +72,7 @@ with st.sidebar:
         max_value=1.5,
         value=0.8,
         step=0.1,
-        help="Higher values make the chef more theatrical and unpredictable.",
+        help="Higher values make the assistant more theatrical and unpredictable.",
     )
 
     st.markdown("---")
@@ -85,21 +85,13 @@ with st.sidebar:
         st.rerun()
 
 # ============================================
-# CORNELL HEADER
+# APP HEADER
 # ============================================
-col1, col2 = st.columns([1, 4])
-with col1:
-    if os.path.exists("cornell_seal.png"):
-        st.image("cornell_seal.png", width=100)
-    else:
-        st.markdown("<h1 style='text-align: center;'>🏛️</h1>", unsafe_allow_html=True)
-
-with col2:
-    st.markdown(
-        "<h3 style='color: #b31b1b; margin-bottom: 0;'>🤖 My Personalized AI Chatbot</h3>",
-        unsafe_allow_html=True,
-    )
-    st.caption(f"Powered by eCornell & Gemini • Active Persona: **{selected_persona}**")
+st.markdown(
+    "<h3 style='margin-bottom: 0;'>🤖 My Personalized AI Chatbot</h3>",
+    unsafe_allow_html=True,
+)
+st.caption(f"Powered by Google Gemini • Active Persona: **{selected_persona}**")
 
 st.markdown("---")
 
@@ -119,7 +111,7 @@ assistant_avatar = PERSONAS[selected_persona]["avatar"]
 
 for msg in st.session_state.messages:
     display_role = "assistant" if msg["role"] == "model" else "user"
-    avatar = assistant_avatar if msg["role"] == "model" else "🧑‍🍳"
+    avatar = assistant_avatar if msg["role"] == "model" else "🧑"
     with st.chat_message(display_role, avatar=avatar):
         st.markdown(msg["content"])
 
@@ -147,7 +139,7 @@ chat_placeholder = PERSONAS[selected_persona].get("placeholder", "Type your mess
 if prompt := st.chat_input(chat_placeholder):
     # Add user message to history and display it
     st.session_state.messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user", avatar="🧑‍🍳"):
+    with st.chat_message("user", avatar="🧑"):
         st.markdown(prompt)
 
     # Format conversation history into Gemini Content objects
@@ -186,8 +178,7 @@ if prompt := st.chat_input(chat_placeholder):
 st.markdown("---")
 st.markdown(
     "<div style='text-align: center; color: gray; font-size: 0.85em;'>"
-    "© eCornell<br>"
-    "For assistance, contact course staff"
+    "Built with Streamlit & Google Gemini"
     "</div>",
     unsafe_allow_html=True,
 )
