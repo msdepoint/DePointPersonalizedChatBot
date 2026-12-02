@@ -16,13 +16,15 @@ st.set_page_config(
 # ============================================
 # INITIALIZE GEMINI CLIENT
 # ============================================
-# Automatically picks up GEMINI_API_KEY from environment variables or st.secrets
 api_key = os.environ.get("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY")
 if not api_key:
     st.error("⚠️ Missing `GEMINI_API_KEY`. Please add it to your Streamlit Secrets.")
     st.stop()
 
 client = genai.Client(api_key=api_key)
+
+MODEL_ID = "gemini-3.5-flash-lite"
+MAX_RECENT_MESSAGES = 8  # Number of recent messages to keep verbatim before compacting
 
 # ============================================
 # PERSONA PRESETS
@@ -55,6 +57,50 @@ PERSONAS = {
 }
 
 # ============================================
+# HELPER: CONVERSATION SUMMARIZER
+# ============================================
+def generate_summary(messages_to_summarize, existing_summary=""):
+    """Condenses a list of chat messages into a concise bulleted summary."""
+    transcript = "\n".join(
+        f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content']}"
+        for m in messages_to_summarize
+    )
+
+    prompt = (
+        "Summarize the following conversation concisely using bullet points. "
+        "Preserve key facts, recipes, topics discussed, user preferences, and decisions made.\n\n"
+    )
+    if existing_summary:
+        prompt += f"Previous Summary:\n{existing_summary}\n\n"
+    prompt += f"New Conversation Turns:\n{transcript}\n\nUpdated Summary:"
+
+    response = client.models.generate_content(
+        model=MODEL_ID,
+        contents=prompt,
+        config=types.GenerateContentConfig(temperature=0.3),
+    )
+    return response.text.strip()
+
+# ============================================
+# INITIALIZE & SYNC SESSION STATE
+# ============================================
+# Initialize defaults before sidebar renders so sidebar buttons can interact with them
+if "active_persona" not in st.session_state:
+    st.session_state.active_persona = list(PERSONAS.keys())[0]
+
+def reset_chat_state(persona_name):
+    st.session_state.active_persona = persona_name
+    st.session_state.messages = [
+        {"role": "model", "content": PERSONAS[persona_name]["greeting"]},
+    ]
+    st.session_state.running_summary = ""
+    st.session_state.summarized_count = 0
+    st.session_state.user_recap = ""
+
+if "messages" not in st.session_state:
+    reset_chat_state(st.session_state.active_persona)
+
+# ============================================
 # SIDEBAR CONTROLS
 # ============================================
 with st.sidebar:
@@ -63,8 +109,13 @@ with st.sidebar:
     selected_persona = st.selectbox(
         "Choose Persona:",
         options=list(PERSONAS.keys()),
-        index=0,
+        index=list(PERSONAS.keys()).index(st.session_state.active_persona),
     )
+
+    # Reset history if persona changed
+    if selected_persona != st.session_state.active_persona:
+        reset_chat_state(selected_persona)
+        st.rerun()
 
     temperature = st.slider(
         "Creativity (Temperature)",
@@ -76,12 +127,38 @@ with st.sidebar:
     )
 
     st.markdown("---")
+    st.subheader("📝 Conversation Summary")
 
-    # Reset button to clear chat history (note: role is 'model' for Gemini)
+    # On-demand summary button for the user
+    if st.button("✨ Summarize Chat Now", use_container_width=True):
+        if len(st.session_state.messages) <= 1:
+            st.info("Send a few messages first to generate a summary!")
+        else:
+            with st.spinner("Summarizing conversation..."):
+                try:
+                    st.session_state.user_recap = generate_summary(
+                        st.session_state.messages[1:]  # Skip initial greeting
+                    )
+                except APIError as e:
+                    st.error(f"Summary error: {e}")
+
+    # Display on-demand recap if generated
+    if st.session_state.get("user_recap"):
+        st.info(st.session_state.user_recap)
+
+    # Show background memory compaction status
+    if st.session_state.get("running_summary"):
+        with st.expander("🧠 Active Memory Context"):
+            st.caption(
+                f"Older messages ({st.session_state.summarized_count} turns) compacted into memory:"
+            )
+            st.markdown(st.session_state.running_summary)
+
+    st.markdown("---")
+
+    # Reset button
     if st.button("🗑️ Clear Conversation", use_container_width=True):
-        st.session_state.messages = [
-            {"role": "model", "content": PERSONAS[selected_persona]["greeting"]},
-        ]
+        reset_chat_state(selected_persona)
         st.rerun()
 
 # ============================================
@@ -94,15 +171,6 @@ st.markdown(
 st.caption(f"Powered by Google Gemini • Active Persona: **{selected_persona}**")
 
 st.markdown("---")
-
-# ============================================
-# INITIALIZE & SYNC MESSAGE HISTORY
-# ============================================
-if "messages" not in st.session_state or st.session_state.get("active_persona") != selected_persona:
-    st.session_state.active_persona = selected_persona
-    st.session_state.messages = [
-        {"role": "model", "content": PERSONAS[selected_persona]["greeting"]},
-    ]
 
 # ============================================
 # DISPLAY CONVERSATION HISTORY
@@ -120,7 +188,7 @@ for msg in st.session_state.messages:
 # ============================================
 def stream_gemini_response(contents, system_prompt, temp):
     response_stream = client.models.generate_content_stream(
-        model="gemini-3.5-flash-lite",
+        model=MODEL_ID,
         contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=system_prompt,
@@ -137,27 +205,51 @@ def stream_gemini_response(contents, system_prompt, temp):
 chat_placeholder = PERSONAS[selected_persona].get("placeholder", "Type your message here...")
 
 if prompt := st.chat_input(chat_placeholder):
-    # Add user message to history and display it
+    # 1. Add user message to full UI history and display it
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user", avatar="🧑"):
         st.markdown(prompt)
 
-    # Format conversation history into Gemini Content objects
+    # 2. Automatic Context Compaction:
+    # If unsummarized messages exceed MAX_RECENT_MESSAGES, fold older ones into running_summary
+    unsummarized_messages = st.session_state.messages[st.session_state.summarized_count :]
+    if len(unsummarized_messages) > MAX_RECENT_MESSAGES:
+        overflow_count = len(unsummarized_messages) - MAX_RECENT_MESSAGES
+        messages_to_compact = unsummarized_messages[:overflow_count]
+        try:
+            st.session_state.running_summary = generate_summary(
+                messages_to_compact,
+                existing_summary=st.session_state.running_summary,
+            )
+            st.session_state.summarized_count += overflow_count
+        except Exception:
+            pass  # Fall back gracefully if compaction fails
+
+    # 3. Build system instruction (base persona + compacted memory if present)
+    effective_system_prompt = PERSONAS[selected_persona]["system"]
+    if st.session_state.running_summary:
+        effective_system_prompt += (
+            "\n\n### Summary of Earlier Conversation:\n"
+            f"{st.session_state.running_summary}"
+        )
+
+    # 4. Send only the recent window of messages to Gemini
+    recent_messages = st.session_state.messages[st.session_state.summarized_count :]
     gemini_contents = [
         types.Content(
             role=msg["role"],
             parts=[types.Part.from_text(text=msg["content"])],
         )
-        for msg in st.session_state.messages
+        for msg in recent_messages
     ]
 
-    # Create assistant chat container and stream the response
+    # 5. Stream the response
     with st.chat_message("assistant", avatar=assistant_avatar):
         try:
             full_response = st.write_stream(
                 stream_gemini_response(
                     contents=gemini_contents,
-                    system_prompt=PERSONAS[selected_persona]["system"],
+                    system_prompt=effective_system_prompt,
                     temp=temperature,
                 )
             )
