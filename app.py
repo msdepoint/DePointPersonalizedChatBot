@@ -128,7 +128,7 @@ for msg in st.session_state.messages:
 # ============================================
 def stream_gemini_response(contents, system_prompt, temp):
     response_stream = client.models.generate_content_stream(
-        model="gemini-3.8-flash",
+        model="gemini-3.5-flash-lite",
         contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=system_prompt,
